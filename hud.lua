@@ -42,11 +42,25 @@ function M.ClampScale(v)
     return math.max(M.SCALE_MIN, math.min(M.SCALE_MAX, v));
 end
 
--- Scales only the window it is called in, so the config window keeps its own size.
-local function apply_scale(cfg)
-    if (imgui.SetWindowFontScale ~= nil) then
-        imgui.SetWindowFontScale(M.ClampScale(cfg.hud.scale));
+local function font_base()
+    local okStyle, base = pcall(function () return imgui.GetStyle().FontSizeBase; end);
+    if (okStyle) and (type(base) == 'number') and (base > 0) then return base; end
+    return nil;
+end
+
+-- ImGui 1.92 dropped SetWindowFontScale, and Ashita's binding with it, so text is
+-- sized by pushing the current font at a new size. Older libs keep the window scale.
+-- Returns true when a font was pushed and has to be popped before End.
+local function push_scale(cfg)
+    local scale = M.ClampScale(cfg.hud.scale);
+    if (scale == 1.0) then return false; end
+    local base = font_base();
+    if (base ~= nil) and (imgui.PushFont ~= nil) then
+        imgui.PushFont(imgui.GetFont(), base * scale);
+        return true;
     end
+    if (imgui.SetWindowFontScale ~= nil) then imgui.SetWindowFontScale(scale); end
+    return false;
 end
 
 local function state_tag(row)
@@ -81,13 +95,14 @@ function M.DrawPrompt(view)
     imgui.SetNextWindowPos({ x, y }, ImGuiCond_Always);
     imgui.SetNextWindowBgAlpha(0.75);
     if (imgui.Begin('###todlearn', nil, BASE_FLAGS)) then
-        apply_scale(cfg);
+        local scaled = push_scale(cfg);
         imgui.Text(p.label);
         imgui.SameLine();
         imgui.TextDisabled(('came back at %s, we had %s'):format(view.fmt(p.seen), view.fmt(p.shipped)));
         if (imgui.SmallButton('Use ' .. view.fmt(p.seen))) then view.act.AcceptLearned(); end
         imgui.SameLine();
         if (imgui.SmallButton('Keep ' .. view.fmt(p.shipped))) then view.act.DismissLearned(); end
+        if (scaled) then imgui.PopFont(); end
     end
     imgui.End();
     theme.Pop(pushed);
@@ -136,7 +151,7 @@ function M.Draw(view)
 
     -- nil rather than a table: there is no title bar, so there is no close control.
     if (imgui.Begin('###todhud', nil, flags)) then
-        apply_scale(cfg);
+        local scaled = push_scale(cfg);
         local wx, wy = imgui.GetWindowPos();
         local _, wh = imgui.GetWindowSize();
         if (type(wx) == 'number') and (type(wy) == 'number') and (type(wh) == 'number') then
@@ -179,6 +194,7 @@ function M.Draw(view)
             draw_row(row);
             imgui.PopID();
         end
+        if (scaled) then imgui.PopFont(); end
     end
     imgui.End();
     theme.Pop(pushed);

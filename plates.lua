@@ -19,6 +19,7 @@
 * along with Ashita.  If not, see <https://www.gnu.org/licenses/>.
 --]]
 
+local bit = require('bit');
 local track = require('track');
 
 local M = {};
@@ -30,9 +31,65 @@ local M = {};
 M.DEFAULT = 23;
 
 M.MIN_COLOR = 0;
-M.MAX_COLOR = 31;
+M.MAX_COLOR = 22;
 
 local painted = {};
+
+--[[
+* A name color is an index into the client's table of 23 colors, not a color.
+* These are the table's stock values, used when it cannot be found in memory. An
+* addon such as namecolors can rewrite the table, so the live one is read when it can be.
+--]]
+M.PALETTE_SIZE = 23;
+
+local STOCK = {
+    0xC0808080, 0xC0618080, 0xC0616180, 0xC0416180, 0xC0618061, 0xC0808061,
+    0xC0804141, 0xC0804180, 0xC0806141, 0xC0414141, 0xC0808080, 0xC0808080,
+    0xC0617180, 0xC0592121, 0xC0592121, 0xC0592121, 0xC0806169, 0xC0494980,
+    0xC0802141, 0xC0214180, 0xC0616121, 0xC0013D5A, 0xC02E4D20,
+};
+
+-- The signature is the one atom0s's namecolors addon uses for the same table.
+local tablePtr = nil;
+
+local function table_addr()
+    if (tablePtr == nil) then
+        local okFind, ptr = pcall(ashita.memory.find, 0, 0, 'B917000000B880808080BF', 0x0B, 0);
+        tablePtr = (okFind) and (type(ptr) == 'number') and ptr or 0;
+    end
+    if (tablePtr == 0) then return 0; end
+    local okRead, addr = pcall(ashita.memory.read_uint32, tablePtr);
+    if (not okRead) or (type(addr) ~= 'number') then return 0; end
+    return addr;
+end
+
+-- The client counts 0x80 as full brightness, so each channel is doubled for display.
+function M.ToRGBA(argb)
+    local function channel(shift)
+        return math.min(1.0, (bit.band(bit.rshift(argb, shift), 0xFF) * 2) / 255);
+    end
+    return { channel(16), channel(8), channel(0), 1.0 };
+end
+
+-- Every slot as { index, argb }, skipping a slot that repeats an earlier color unless
+-- it is the one in use, so the picker never offers the same swatch twice.
+function M.Palette(current)
+    local addr = table_addr();
+    local out, seen = {}, {};
+    for i = 0, M.PALETTE_SIZE - 1 do
+        local argb = STOCK[i + 1];
+        if (addr ~= 0) then
+            local okRead, live = pcall(ashita.memory.read_uint32, addr + (i * 4));
+            if (okRead) and (type(live) == 'number') then argb = live; end
+        end
+        local rgb = bit.band(argb, 0xFFFFFF);
+        if (seen[rgb] == nil) or (i == current) then
+            seen[rgb] = true;
+            out[#out + 1] = { index = i, argb = argb };
+        end
+    end
+    return out;
+end
 
 function M.Clamp(color)
     if (type(color) ~= 'number') or (color ~= color) then return M.DEFAULT; end

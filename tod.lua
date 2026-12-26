@@ -1404,6 +1404,18 @@ function actions.SetPlates(on)
     queue_save();
 end
 
+-- Painted plates are released and repainted in the new color on the next pass.
+function actions.SetPlateColor(index)
+    config.plates.color = plates.Clamp(index);
+    queue_save();
+end
+
+function actions.PlatePalette()
+    return plates.Palette(config.plates.color);
+end
+
+actions.PlateRGBA = plates.ToRGBA;
+
 function actions.PreviewSound(file)
     state.lastSound = 0;
     play(file);
