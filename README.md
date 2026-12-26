@@ -19,6 +19,7 @@ Drop the folder into `Game/addons/` and type `/addon load tod`.
 - Placeholders you are tracking get their own nameplate color while nobody has claimed them, so the ones that matter stand out from the lookalikes.
 - Settings has an era picker that hides camps added after the expansion you choose, so an era server's list only holds monsters that exist there.
 - A mob that comes back late or early gets offered a corrected timer, and anything missing can be added by ID or by targeting it.
+- The Farming Mobs tab tracks ordinary mobs for farming. Every mob ID gets its own timer, so ten Goblin Thugs are ten clocks, grouped under one name with one respawn time. Add your target, an ID, or every loaded mob with a name in one press.
 
 ## Credits
 

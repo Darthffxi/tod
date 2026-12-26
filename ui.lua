@@ -19,6 +19,7 @@
 * along with Ashita.  If not, see <https://www.gnu.org/licenses/>.
 --]]
 
+local bit = require('bit');
 local imgui = require('imgui');
 local theme = require('theme');
 
@@ -52,6 +53,18 @@ M.S = {
     editNote  = nil,
     phBuf     = {},
     rows      = { 8 },
+    farmZone  = { true },
+    farmName  = { '' },
+    farmId    = { '' },
+    farmFrom  = { h = { 0 }, m = { 5 }, s = { 0 } },
+    farmTo    = { h = { 0 }, m = { 5 }, s = { 0 } },
+    farmEdit  = nil,
+    farmEditLoaded = nil,
+    farmEditFrom = hms(),
+    farmEditTo = hms(),
+    farmEditH = 0,
+    farmFootH = 200,
+    farmNote  = nil,
 };
 
 local NAME_MAX = 64;
@@ -76,6 +89,18 @@ local STATE_HELP = table.concat({
     'LATE    past its window',
     'UP      on screen',
     'COUNT   kills toward a pop',
+}, '\n');
+
+local FARM_HELP = table.concat({
+    'One row per mob ID, so mobs sharing a name each keep their own clock.',
+    'A kill starts it. Start is for a kill you missed.',
+    '',
+    'WAIT    counting down',
+    'OPEN    inside its window',
+    'DUE     respawned',
+    'LATE    past its window',
+    'UP      on screen',
+    'IDLE    no kill yet',
 }, '\n');
 
 function M.Toggle()
@@ -552,6 +577,202 @@ local function draw_mobs(view)
     if (M.S.addNote ~= nil) then theme.Hint(M.S.addNote); end
 end
 
+-- The full mob ID carries the zone above the low three hex digits, and only those
+-- three are the slot.
+function M.ReadMobId(buf)
+    local id = M.ReadId(buf);
+    if (id ~= nil) and (id > 0xFFF) then id = bit.band(id, 0xFFF); end
+    return id;
+end
+
+local function farm_state(row)
+    if (row.state == nil) then return 'IDLE', theme.StateColor('held'); end
+    return state_label(row), theme.StateColor(row.state);
+end
+
+local function farm_respawn(view, g)
+    if (g.mixed) then return 'mixed'; end
+    if (g.max > g.min) then return view.fmt(g.min) .. ' to ' .. view.fmt(g.max); end
+    return view.fmt(g.min);
+end
+
+local function draw_farm_editor(view, g)
+    if (M.S.farmEditLoaded ~= g.key) then
+        M.S.farmEditLoaded = g.key;
+        load_hms(M.S.farmEditFrom, g.min);
+        load_hms(M.S.farmEditTo, g.max);
+    end
+
+    theme.Mark('Time from kill to respawn, for every one with this name.\nSame in both means an exact respawn.');
+    imgui.SameLine();
+    imgui.TextDisabled('h m s');
+    hms_input('femin', 'Earliest', M.S.farmEditFrom);
+    hms_input('femax', 'Latest', M.S.farmEditTo);
+
+    button_gap();
+    if (imgui.SmallButton(('Save for all %d'):format(#g.mobs))) then
+        local done, why = view.act.FarmSetWindow(g.key, read_hms(M.S.farmEditFrom), read_hms(M.S.farmEditTo));
+        M.S.farmNote = (not done) and why or nil;
+    end
+    imgui.SameLine();
+    if (imgui.SmallButton('Remove all')) then
+        view.act.FarmRemoveGroup(g.key);
+        M.S.farmEdit = nil;
+    end
+    imgui.SameLine();
+    if (imgui.SmallButton('Close')) then M.S.farmEdit = nil; end
+end
+
+local function draw_farm_row(view, row)
+    imgui.PushID(row.key);
+    imgui.TableNextColumn();
+    local label, color = farm_state(row);
+    imgui.TextColored(color, label);
+
+    imgui.TableNextColumn();
+    imgui.Text(('%03X'):format(row.index));
+    if (row.kills > 0) then
+        imgui.SameLine();
+        imgui.TextDisabled(('x%d'):format(row.kills));
+    end
+
+    imgui.TableNextColumn();
+    if (row.state == nil) then
+        imgui.TextDisabled('--:--:--');
+    elseif (row.state == 'waiting') then
+        imgui.Text(view.fmt(row.remaining));
+    else
+        imgui.Text(view.fmt(row.elapsed));
+    end
+
+    imgui.TableNextColumn();
+    if (imgui.SmallButton('Start')) then view.act.FarmStart(row.key); end
+    if (row.state ~= nil) then
+        imgui.SameLine();
+        if (imgui.SmallButton('Stop')) then view.act.FarmStop(row.key); end
+    end
+    imgui.SameLine();
+    if (imgui.SmallButton('Remove')) then view.act.FarmRemove(row.key); end
+    imgui.PopID();
+end
+
+local function draw_farm(view)
+    imgui.Checkbox('This zone only##farmzone', M.S.farmZone);
+    imgui.SameLine();
+    theme.Mark(FARM_HELP);
+    imgui.SameLine();
+    imgui.TextDisabled(('%d running'):format(view.farmRunning));
+
+    -- Same layout as the Mobs tab: the list takes what the editor and the add
+    -- controls under it measured last frame.
+    local editing = nil;
+    local _, roomY = imgui.GetContentRegionAvail();
+    local listY = roomY - M.S.farmFootH - M.S.farmEditH;
+    if (listY < MOBS_MIN) then listY = MOBS_MIN; end
+
+    local shown = 0;
+    if (imgui.BeginChild('cbfarmlist', { 0, listY }, ImGuiChildFlags_Borders)) then
+        for _, g in ipairs(view.farm) do
+            if (not M.S.farmZone[1]) or (g.zone == view.zone) then
+                shown = shown + 1;
+                imgui.PushID(g.key);
+                imgui.Text(g.name);
+                imgui.SameLine();
+                local where = M.S.farmZone[1] and '' or (g.zoneName .. ', ');
+                imgui.TextDisabled(('%s%d, respawn %s'):format(where, #g.mobs, farm_respawn(view, g)));
+                imgui.SameLine();
+                if (imgui.SmallButton('Edit')) then
+                    if (M.S.farmEdit == g.key) then
+                        M.S.farmEdit = nil;
+                    else
+                        M.S.farmEdit = g.key;
+                        M.S.farmEditLoaded = nil;
+                    end
+                end
+                if (M.S.farmEdit == g.key) then editing = g; end
+
+                if (imgui.BeginTable('cbfarmrows', 4, ImGuiTableFlags_SizingStretchProp)) then
+                    for _, row in ipairs(g.mobs) do draw_farm_row(view, row); end
+                    imgui.EndTable();
+                end
+                imgui.PopID();
+                imgui.Spacing();
+            end
+        end
+        if (shown == 0) then
+            theme.Hint(#view.farm == 0 and 'Nothing to farm yet. Add mobs below, by target or by ID.'
+                or 'Nothing farmed in this zone.');
+        end
+    end
+    imgui.EndChild();
+
+    if (editing ~= nil) then
+        local top = imgui.GetCursorPosY();
+        imgui.Separator();
+        imgui.PushID('fe' .. editing.key);
+        imgui.Text(editing.name);
+        draw_farm_editor(view, editing);
+        imgui.PopID();
+        M.S.farmEditH = imgui.GetCursorPosY() - top;
+    else
+        M.S.farmEditH = 0;
+        if (M.S.farmEdit ~= nil) then M.S.farmEdit = nil; end
+    end
+
+    local foot = imgui.GetCursorPosY();
+    button_gap();
+    if (imgui.SmallButton('Stop all')) then view.act.FarmStopAll(); end
+    imgui.SameLine();
+    theme.Mark('Stops every farming timer. The mobs stay on the list.');
+
+    imgui.Separator();
+    imgui.Text('Add mobs to farm');
+    imgui.SameLine();
+    theme.Mark('Each ID is one spawn with its own timer, and mobs with the same name share a group.\nThe ID is the hex number shown on each row. A full mob ID works too.\nAdding works in the zone you are standing in.');
+
+    hms_input('fmin', 'Earliest', M.S.farmFrom);
+    hms_input('fmax', 'Latest', M.S.farmTo);
+
+    imgui.PushID('cbfarmname');
+    imgui.PushItemWidth(200);
+    if (imgui.InputTextWithHint('', 'name', M.S.farmName, NAME_MAX)) then M.S.farmNote = nil; end
+    imgui.PopItemWidth();
+    imgui.PopID();
+    imgui.SameLine();
+    if (imgui.SmallButton('Use my target##farm')) then
+        local name = view.act.TargetName();
+        if (name ~= nil) then M.S.farmName[1] = name; M.S.farmNote = nil; end
+    end
+
+    local from, to = read_hms(M.S.farmFrom), read_hms(M.S.farmTo);
+    id_input('farm', M.S.farmId);
+    imgui.SameLine();
+    if (imgui.SmallButton('Add##farmid')) then
+        local done, why = view.act.FarmAdd(M.ReadMobId(M.S.farmId), M.S.farmName[1], from, to);
+        M.S.farmNote = done and ('Added %s.'):format(why) or why;
+        if (done) then M.S.farmId[1] = ''; end
+    end
+    imgui.SameLine();
+    if (imgui.SmallButton('Add my target##farm')) then
+        local name, index = view.act.TargetName();
+        local done, why = view.act.FarmAdd(index, name, from, to);
+        M.S.farmNote = done and ('Added %s %03X.'):format(why, index) or why;
+        if (done) then M.S.farmName[1] = why; end
+    end
+    imgui.SameLine();
+    if (imgui.SmallButton('Add all with this name')) then
+        local name = M.S.farmName[1];
+        if (name:gsub('%s', '') == '') then name = view.act.TargetName() or ''; end
+        local added, why = view.act.FarmAddNamed(name, from, to);
+        M.S.farmNote = (added > 0) and ('Added %d.'):format(added) or why;
+    end
+    imgui.SameLine();
+    theme.Mark('Every mob with the name in the box, or your target\'s name, each by its own ID.\nOnly finds the ones loaded around you, so walk the area and press it again for more.');
+
+    if (M.S.farmNote ~= nil) then theme.Hint(M.S.farmNote); end
+    M.S.farmFootH = imgui.GetCursorPosY() - foot;
+end
+
 local function sound_label(file)
     if (file == 'none') then return 'No sound'; end
     local stem = file:gsub('%.wav$', '');
@@ -603,6 +824,9 @@ local function draw_alerts(view)
     row('A kill count fills', 'onCount', 'soundCount',
         'Some camps pop after a set number of kills.');
 
+    row('A farming mob respawns', 'onFarm', 'soundFarm',
+        'Mobs on the Farming Mobs tab.');
+
 end
 
 local function group(label)
@@ -634,6 +858,13 @@ local function draw_display(view)
     end
     imgui.SameLine();
     theme.Mark('Timers elsewhere keep running, and the Camp tab counts them.');
+
+    local showFarm = { cfg.hud.farm };
+    if (imgui.Checkbox('Include farming mobs', showFarm)) then
+        cfg.hud.farm = showFarm[1]; view.act.Save();
+    end
+    imgui.SameLine();
+    theme.Mark('Farming timers fill whatever rows the camps leave.');
 
     local showZone = { cfg.hud.showZone };
     if (imgui.Checkbox('Show the zone per row', showZone)) then
@@ -719,6 +950,7 @@ function M.Draw(view)
         if (imgui.BeginTabBar('cbtabs')) then
             if (imgui.BeginTabItem('Camp')) then draw_camp(view); imgui.EndTabItem(); end
             if (imgui.BeginTabItem('Mobs')) then draw_mobs(view); imgui.EndTabItem(); end
+            if (imgui.BeginTabItem('Farming Mobs')) then draw_farm(view); imgui.EndTabItem(); end
             if (imgui.BeginTabItem('Sounds')) then draw_alerts(view); imgui.EndTabItem(); end
             if (imgui.BeginTabItem('Settings')) then draw_display(view); imgui.EndTabItem(); end
             imgui.EndTabBar();
