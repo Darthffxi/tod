@@ -127,6 +127,21 @@ function M.Pop(pushed)
     if (pushed.colors > 0) then imgui.PopStyleColor(pushed.colors); end
 end
 
+-- A bright frame around one widget, to mark the picked swatch.
+function M.PushOutline()
+    if (compat.StaleLibs) or (ImGuiStyleVar_FrameBorderSize == nil) or (ImGuiCol_Border == nil) then
+        return false;
+    end
+    imgui.PushStyleVar(ImGuiStyleVar_FrameBorderSize, 2);
+    imgui.PushStyleColor(ImGuiCol_Border, M.col.text);
+    return true;
+end
+
+function M.PopOutline()
+    imgui.PopStyleColor(1);
+    imgui.PopStyleVar(1);
+end
+
 M.HINT_MARK = '(?)';
 
 function M.Mark(text)
