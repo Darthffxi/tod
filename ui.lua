@@ -20,6 +20,7 @@
 --]]
 
 local bit = require('bit');
+local hud = require('hud');
 local imgui = require('imgui');
 local theme = require('theme');
 
@@ -53,6 +54,7 @@ M.S = {
     editNote  = nil,
     phBuf     = {},
     rows      = { 8 },
+    scale     = { 1.0 },
     farmZone  = { true },
     farmName  = { '' },
     farmId    = { '' },
@@ -884,6 +886,23 @@ local function draw_display(view)
     imgui.Text('Rows');
     imgui.SameLine();
     theme.Mark('Rows on screen, most urgent first.');
+
+    M.S.scale[1] = cfg.hud.scale or 1.0;
+    imgui.PushItemWidth(160);
+    if (imgui.SliderFloat('##cbscale', M.S.scale, hud.SCALE_MIN, hud.SCALE_MAX, '%.1fx')) then
+        cfg.hud.scale = hud.ClampScale(M.S.scale[1]);
+        view.act.Save();
+    end
+    imgui.PopItemWidth();
+    imgui.SameLine();
+    imgui.Text('Text size');
+    imgui.SameLine();
+    if (imgui.SmallButton('Reset##cbscale')) then
+        cfg.hud.scale = 1.0;
+        view.act.Save();
+    end
+    imgui.SameLine();
+    theme.Mark('Size of the timers on screen. Ctrl+click the slider to type a value.');
 
     local plate = { cfg.plates.visible };
     if (imgui.Checkbox('Color placeholder nameplates', plate)) then view.act.SetPlates(plate[1]); end
