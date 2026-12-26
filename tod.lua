@@ -103,6 +103,8 @@ local function fresh_defaults()
         plates = T{
             visible = true,
             color   = 2,
+            farm    = true,
+            farmColor = 8,
         },
         hud = T{
             visible = true,
@@ -691,21 +693,24 @@ local function paint_plates()
     state.nextPlate = tick + PLATE_INTERVAL;
 
     local entity = entity_manager();
-    if (not config.plates.visible) then
+    if (not config.plates.visible) and (not config.plates.farm) then
         plates.ReleaseAll(entity);
         return;
     end
 
-    local locked = locked_camps(os.time());
-    local wanted = state.watchIndex;
-    if (next(locked) ~= nil) then
-        wanted = {};
+    -- Farming first, so a slot that is also a placeholder takes the placeholder's color.
+    local wanted = {};
+    if (config.plates.farm) then
+        for index in pairs(state.farmIndex) do wanted[index] = config.plates.farmColor; end
+    end
+    if (config.plates.visible) then
+        local locked = locked_camps(os.time());
         for index, key in pairs(state.watchIndex) do
             local spec = state.armed[key];
-            if (spec == nil) or (not locked[spec.parent]) then wanted[index] = key; end
+            if (spec == nil) or (not locked[spec.parent]) then wanted[index] = config.plates.color; end
         end
     end
-    plates.Apply(entity, wanted, config.plates.color);
+    plates.Apply(entity, wanted);
 end
 
 local function on_zone_change(zone)
@@ -1398,20 +1403,30 @@ function actions.FarmSetWindow(group, min, max)
     return true;
 end
 
+-- Plates switched off or recolored are released, and repainted if still wanted, on
+-- the next paint pass.
 function actions.SetPlates(on)
     config.plates.visible = on and true or false;
-    if (not on) then plates.ReleaseAll(entity_manager()); end
     queue_save();
 end
 
--- Painted plates are released and repainted in the new color on the next pass.
+function actions.SetFarmPlates(on)
+    config.plates.farm = on and true or false;
+    queue_save();
+end
+
 function actions.SetPlateColor(index)
     config.plates.color = plates.Clamp(index);
     queue_save();
 end
 
-function actions.PlatePalette()
-    return plates.Palette(config.plates.color);
+function actions.SetFarmPlateColor(index)
+    config.plates.farmColor = plates.Clamp(index);
+    queue_save();
+end
+
+function actions.PlatePalette(current)
+    return plates.Palette(current);
 end
 
 actions.PlateRGBA = plates.ToRGBA;
@@ -1704,6 +1719,7 @@ local function update_settings(s)
     config.alerts.soundSpotted = valid_sound(config.alerts.soundSpotted);
     config.alerts.soundCount   = valid_sound(config.alerts.soundCount);
     config.plates.color = plates.Clamp(config.plates.color);
+    config.plates.farmColor = plates.Clamp(config.plates.farmColor);
     config.hud.scale = hud.ClampScale(config.hud.scale);
     -- The library saves and re-reads around each zone line, so this is not only a
     -- character switch.

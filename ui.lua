@@ -842,16 +842,15 @@ local SWATCH_SIZE = 18;
 
 -- The game only draws names in the colors of its own table, so these are its slots
 -- rather than a free color wheel.
-local function plate_swatches(view)
-    local current = view.cfg.plates.color;
+local function plate_swatches(view, id, current, pick)
     local flags = bit.bor(ImGuiColorEditFlags_NoTooltip or 0, ImGuiColorEditFlags_NoAlpha or 0);
-    for n, slot in ipairs(view.act.PlatePalette()) do
+    for n, slot in ipairs(view.act.PlatePalette(current)) do
         if ((n - 1) % SWATCH_ROW ~= 0) then imgui.SameLine(); end
         local on = (slot.index == current);
         local outlined = on and theme.PushOutline();
-        if (imgui.ColorButton(('##plate%d'):format(slot.index), view.act.PlateRGBA(slot.argb), flags,
+        if (imgui.ColorButton(('##%s%d'):format(id, slot.index), view.act.PlateRGBA(slot.argb), flags,
             { SWATCH_SIZE, SWATCH_SIZE })) then
-            view.act.SetPlateColor(slot.index);
+            pick(slot.index);
         end
         if (outlined) then theme.PopOutline(); end
         if (imgui.IsItemHovered()) then
@@ -931,7 +930,13 @@ local function draw_display(view)
     if (imgui.Checkbox('Color placeholder nameplates', plate)) then view.act.SetPlates(plate[1]); end
     imgui.SameLine();
     theme.Mark('Placeholders take this color while nobody has claimed them.');
-    if (cfg.plates.visible) then plate_swatches(view); end
+    if (cfg.plates.visible) then plate_swatches(view, 'plate', cfg.plates.color, view.act.SetPlateColor); end
+
+    local farmPlate = { cfg.plates.farm };
+    if (imgui.Checkbox('Color farming mob nameplates', farmPlate)) then view.act.SetFarmPlates(farmPlate[1]); end
+    imgui.SameLine();
+    theme.Mark('Mobs on the Farming Mobs tab take this color while nobody has claimed them.\nOnly the IDs you added, so same-named mobs you are not farming keep their normal color.\nA mob that is also a placeholder takes the placeholder color.');
+    if (cfg.plates.farm) then plate_swatches(view, 'farmplate', cfg.plates.farmColor, view.act.SetFarmPlateColor); end
 
     -- Later content does not exist on an era server, so it can be taken off the list.
     local names = { all = 'Everything', tvr = 'The Voracious Resurgence', rov = 'Rhapsodies of Vana\'diel',

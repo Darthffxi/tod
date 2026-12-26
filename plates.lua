@@ -154,20 +154,20 @@ function M.IsPainted(index)
     return painted[index] ~= nil;
 end
 
--- wanted is the placeholder watch list, already only this zone's. A monster whose
--- color is not the untouched default is left as the client has it.
-function M.Apply(entity, wanted, color)
+-- wanted maps an entity index to the color it should wear, already only this zone's.
+-- A monster whose color is not the untouched default is left as the client has it.
+function M.Apply(entity, wanted)
     if (entity == nil) then return 0; end
-    color = M.Clamp(color);
 
     for index in pairs(painted) do
-        if (wanted == nil) or (wanted[index] == nil) or (painted[index] ~= color) then
+        if (wanted == nil) or (wanted[index] == nil) or (painted[index] ~= M.Clamp(wanted[index])) then
             M.Release(entity, index);
         end
     end
-    if (wanted == nil) or (color == M.DEFAULT) then return M.Painted(); end
+    if (wanted == nil) then return M.Painted(); end
 
-    for index in pairs(wanted) do
+    for index, want in pairs(wanted) do
+        local color = M.Clamp(want);
         if (painted[index] == nil) and M.Eligible(entity, index) then
             if (read(entity, index) == M.DEFAULT) then
                 pcall(entity.SetNameColor, entity, index, color);
