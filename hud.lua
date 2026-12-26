@@ -90,7 +90,15 @@ function M.Draw(view)
         if (#rows + #tallies >= cfg.hud.rows) then break; end
         tallies[#tallies + 1] = t;
     end
-    if (#rows == 0) and (#tallies == 0) then return; end
+    -- Farming rows take whatever the camps leave, so a big pull never pushes a camp off.
+    local farmed = {};
+    if (cfg.hud.farm) then
+        for _, row in ipairs(view.farmRows) do
+            if (#rows + #tallies + #farmed >= cfg.hud.rows) then break; end
+            farmed[#farmed + 1] = row;
+        end
+    end
+    if (#rows == 0) and (#tallies == 0) and (#farmed == 0) then return; end
 
     -- DisplaySize reads zero while minimized, and clamping against it would pin the
     -- window to a corner it never comes back from.
@@ -121,8 +129,7 @@ function M.Draw(view)
             imgui.TextDisabled(view.zoneName);
         end
 
-        for _, row in ipairs(rows) do
-            imgui.PushID(row.key);
+        local function draw_row(row)
             local color = theme.StateColor(row.held and row.state ~= 'waiting' and 'held' or row.state);
             local tag = state_tag(row);
             if (tag ~= nil) then
@@ -136,6 +143,11 @@ function M.Draw(view)
                 imgui.SameLine();
                 imgui.TextDisabled(row.detail);
             end
+        end
+
+        for _, row in ipairs(rows) do
+            imgui.PushID(row.key);
+            draw_row(row);
             imgui.PopID();
         end
         for _, t in ipairs(tallies) do
@@ -143,6 +155,11 @@ function M.Draw(view)
             imgui.TextColored(theme.StateColor('tally'), ('%d/%d'):format(t.count, t.pops));
             imgui.SameLine();
             imgui.Text(t.label);
+            imgui.PopID();
+        end
+        for _, row in ipairs(farmed) do
+            imgui.PushID(row.key);
+            draw_row(row);
             imgui.PopID();
         end
     end

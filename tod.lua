@@ -34,6 +34,7 @@ local cfglib = require('settings');
 local struct = require('struct');
 
 local compat = require('compat');
+local farm = require('farm');
 local mobs = require('mobs');
 local timers = require('timers');
 local track = require('track');
@@ -80,6 +81,8 @@ local function fresh_defaults()
         camp      = T{},
         tally     = T{},
         active    = T{},
+        farm      = T{},
+        farmActive = T{},
         autoTrackZone = true,
         announceZone = false,
         announceSpawn = false,
@@ -94,6 +97,8 @@ local function fresh_defaults()
             soundSpotted = 'rise.wav',
             onCount      = true,
             soundCount   = 'low.wav',
+            onFarm       = true,
+            soundFarm    = 'glass.wav',
         },
         plates = T{
             visible = true,
@@ -107,6 +112,7 @@ local function fresh_defaults()
             rows    = 8,
             showZone = false,
             onlyThisZone = true,
+            farm    = true,
         },
     };
 end
@@ -115,6 +121,9 @@ local config = cfglib.load(fresh_defaults());
 
 local state = {
     timers   = {},
+    farmTimers = {},
+    farmIndex = {},
+    farmKeys = {},
     armed    = {},
     watchNames = {},
     watchIndex = {},
@@ -402,6 +411,42 @@ local function start_timer(spec, now, killed)
     return rec;
 end
 
+-- Only this zone's slots are armed: every zone reuses the same indices.
+local function rebuild_farm()
+    state.farmIndex = {};
+    state.farmKeys = {};
+    if (state.zone == nil) then return; end
+    for _, e in ipairs(config.farm) do
+        if (e.zone == state.zone) then
+            state.farmIndex[e.index] = e;
+            state.farmKeys[farm.Key(e.zone, e.index)] = e;
+        end
+    end
+end
+
+local function persist_farm()
+    config.farmActive = timers.Serialize(state.farmTimers);
+    queue_save();
+end
+
+local function start_farm_timer(entry, now, killed)
+    local key = farm.Key(entry.zone, entry.index);
+    local rec = timers.Find(state.farmTimers, key);
+    if (rec == nil) then
+        rec = timers.New({ key = key, label = farm.Label(entry.name, entry.index), zone = entry.zone,
+                           min = entry.min, max = entry.max }, now);
+        if (killed) then rec.kills = 1; end
+        state.farmTimers[#state.farmTimers + 1] = rec;
+    else
+        rec.label = farm.Label(entry.name, entry.index);
+        rec.min, rec.max = timers.ClampWindow(entry.min, entry.max);
+        if (killed) then timers.Kill(rec, now); else timers.Reset(rec, now); end
+    end
+    rec.alerted = nil;
+    persist_farm();
+    return rec;
+end
+
 -- The settings library saves and re-reads around each zone line, not only on a
 -- character switch.
 local function ensure_import()
@@ -422,6 +467,15 @@ local function ensure_import()
     end
     if (dropped > 0) then
         persist_timers();
+    end
+
+    local farmed, farmDropped = timers.Restore(config.farmActive, now);
+    state.farmTimers = farmed;
+    for _, rec in ipairs(state.farmTimers) do
+        rec.alerted = (timers.State(rec, now) ~= timers.WAITING) or nil;
+    end
+    if (farmDropped > 0) then
+        persist_farm();
     end
 end
 
@@ -535,6 +589,13 @@ local function on_death(index, name)
 
     local counted = state.countIndex[index];
     if (counted ~= nil) then count_kill(counted); end
+
+    -- The name has to agree as well, or a pet passing through a reused slot would
+    -- restart the timer.
+    local farmed = state.farmIndex[index];
+    if (farmed ~= nil) and ((name == nil) or farm.SameName(name, farmed.name)) then
+        start_farm_timer(farmed, now, true);
+    end
 
     local byIndex = state.watchIndex[index];
     if (byIndex ~= nil) then
@@ -659,6 +720,7 @@ local function on_zone_change(zone)
         track_zone_camps();
     end
     rebuild_watch();
+    rebuild_farm();
     -- The zone packet and the party memory disagree while a zone line is being
     -- crossed, and one arrival printed three lines. Waiting for it to hold still also
     -- gives the settings library time to put the running timers back.
@@ -730,6 +792,17 @@ local function watch_returns(entity, now)
     end
 end
 
+-- Checked by slot rather than by name: the point is telling apart mobs that share one.
+local function scan_farm(entity, now)
+    for _, rec in ipairs(state.farmTimers) do
+        local e = state.farmKeys[rec.key];
+        if (e ~= nil) and standing(entity, e.index)
+            and farm.SameName(track.EntityName(entity, e.index), e.name) then
+            timers.MarkSeen(rec, now);
+        end
+    end
+end
+
 local function scan_for_spawns(now)
     local tick = ashita.time.get_tick();
     if (tick < state.nextScan) then return; end
@@ -740,6 +813,7 @@ local function scan_for_spawns(now)
     if (zone ~= nil) and (zone ~= state.zone) then on_zone_change(zone); end
 
     watch_returns(entity_manager(), now);
+    scan_farm(entity_manager(), now);
 
     local wanted = {};
     local any = false;
@@ -807,12 +881,12 @@ local function announce_spawn(rec, now)
     say(('%s%s%s %s'):format(TINT.name, rec.label, TINT.note, what));
 end
 
-local function check_windows(now)
+local function check_list(list, now, onKey, soundKey)
     local expired = false;
-    for i = #state.timers, 1, -1 do
-        local rec = state.timers[i];
+    for i = #list, 1, -1 do
+        local rec = list[i];
         if (timers.Expired(rec, now)) then
-            table.remove(state.timers, i);
+            table.remove(list, i);
             expired = true;
         else
             local phase = timers.State(rec, now);
@@ -821,13 +895,18 @@ local function check_windows(now)
             elseif (phase ~= timers.UP) and (rec.alerted == nil) then
                 rec.alerted = true;
                 announce_spawn(rec, now);
-                if (config.alerts.onOpen) and (on_screen(rec.zone)) then
-                    play(config.alerts.soundOpen);
+                if (config.alerts[onKey]) and (on_screen(rec.zone)) then
+                    play(config.alerts[soundKey]);
                 end
             end
         end
     end
-    if (expired) then persist_timers(); end
+    return expired;
+end
+
+local function check_windows(now)
+    if (check_list(state.timers, now, 'onOpen', 'soundOpen')) then persist_timers(); end
+    if (check_list(state.farmTimers, now, 'onFarm', 'soundFarm')) then persist_farm(); end
 end
 
 local actions = {};
@@ -1230,6 +1309,94 @@ function actions.RemoveCustom(key)
     return false;
 end
 
+-- A slot is only meaningful in the zone it was read in, so adding always happens here.
+function actions.FarmAdd(index, name, min, max)
+    if (state.zone == nil) then return false, 'still zoning'; end
+    if (not track.ValidIndex(index)) or (index == 0) then return false, 'type an ID or target a mob'; end
+    local entity = entity_manager();
+    local seen = track.EntityName(entity, index);
+    if (seen ~= nil) and (not track.IsMob(entity, index)) then return false, 'that is not a mob'; end
+    if (type(name) == 'string') then name = name:gsub('^%s+', ''):gsub('%s+$', ''); end
+    name = seen or name;
+    if (type(name) ~= 'string') or (name == '') then return false, 'it is not loaded nearby, so type its name'; end
+    if (farm.Find(config.farm, state.zone, index) ~= nil) then return false, 'already farming that one'; end
+    if (#config.farm >= farm.MAX) then return false, 'the farming list is full'; end
+    local lo, hi = timers.ClampWindow(min, max);
+    if (lo <= 0) then return false, 'give it a respawn time'; end
+
+    config.farm[#config.farm + 1] = { zone = state.zone, index = index, name = name, min = lo, max = hi };
+    rebuild_farm();
+    queue_save();
+    return true, name;
+end
+
+function actions.FarmAddNamed(name, min, max)
+    if (type(name) ~= 'string') or (name:gsub('%s', '') == '') then return 0, 'type a name or use your target'; end
+    local found = farm.ScanNamed(entity_manager(), name);
+    if (#found == 0) then return 0, 'none of those are loaded nearby'; end
+    local added, why = 0, nil;
+    for _, index in ipairs(found) do
+        local done, reason = actions.FarmAdd(index, name, min, max);
+        if (done) then added = added + 1; else why = reason; end
+    end
+    if (added == 0) then return 0, why; end
+    return added, nil;
+end
+
+function actions.FarmRemove(key)
+    for i = #config.farm, 1, -1 do
+        local e = config.farm[i];
+        if (farm.Key(e.zone, e.index) == key) then table.remove(config.farm, i); end
+    end
+    timers.Remove(state.farmTimers, key);
+    rebuild_farm();
+    persist_farm();
+end
+
+function actions.FarmRemoveGroup(group)
+    for i = #config.farm, 1, -1 do
+        local e = config.farm[i];
+        if (farm.GroupKey(e.zone, e.name) == group) then
+            timers.Remove(state.farmTimers, farm.Key(e.zone, e.index));
+            table.remove(config.farm, i);
+        end
+    end
+    rebuild_farm();
+    persist_farm();
+end
+
+-- For a kill the addon missed, out of range or before it was loaded.
+function actions.FarmStart(key)
+    for _, e in ipairs(config.farm) do
+        if (farm.Key(e.zone, e.index) == key) then start_farm_timer(e, os.time(), false); return; end
+    end
+end
+
+function actions.FarmStop(key)
+    if (timers.Remove(state.farmTimers, key)) then persist_farm(); end
+end
+
+function actions.FarmStopAll()
+    state.farmTimers = {};
+    persist_farm();
+end
+
+-- Mobs sharing a name share a respawn, so the time is set for the whole group.
+function actions.FarmSetWindow(group, min, max)
+    local lo, hi = timers.ClampWindow(min, max);
+    if (lo <= 0) then return false, 'give it a respawn time'; end
+    for _, e in ipairs(config.farm) do
+        if (farm.GroupKey(e.zone, e.name) == group) then
+            e.min, e.max = lo, hi;
+            local rec = timers.Find(state.farmTimers, farm.Key(e.zone, e.index));
+            if (rec ~= nil) then rec.min, rec.max = lo, hi; end
+        end
+    end
+    rebuild_farm();
+    persist_farm();
+    return true;
+end
+
 function actions.SetPlates(on)
     config.plates.visible = on and true or false;
     if (not on) then plates.ReleaseAll(entity_manager()); end
@@ -1291,6 +1458,74 @@ local function camp_name(key)
 end
 
 local STATE_ORDER = { up = 0, open = 1, overdue = 2, waiting = 3 };
+
+local function farm_row(rec, now)
+    return {
+        key       = rec.key,
+        label     = rec.label,
+        zone      = rec.zone,
+        state     = timers.State(rec, now),
+        remaining = timers.Remaining(rec, now),
+        elapsed   = timers.Elapsed(rec, now),
+        progress  = timers.Progress(rec, now),
+        fixed     = timers.IsFixed(rec),
+        kills     = rec.kills or 0,
+        lottery   = false,
+        held      = false,
+    };
+end
+
+-- Soonest first, and a mob with no kill on it yet last.
+local function by_urgency(a, b)
+    local sa = (a.state ~= nil) and (STATE_ORDER[a.state] or 9) or 10;
+    local sb = (b.state ~= nil) and (STATE_ORDER[b.state] or 9) or 10;
+    if (sa ~= sb) then return sa < sb; end
+    local ra, rb = a.remaining or 0, b.remaining or 0;
+    if (ra ~= rb) then return ra < rb; end
+    return tostring(a.label) < tostring(b.label);
+end
+
+-- One group per name in a zone, one row per slot under it.
+local function farm_view(now)
+    local running = {};
+    for _, rec in ipairs(state.farmTimers) do running[rec.key] = rec; end
+
+    local groups, order = {}, {};
+    local hud = {};
+    local hide = config.hud.onlyThisZone and (state.zone ~= nil);
+    for _, e in ipairs(config.farm) do
+        local gk = farm.GroupKey(e.zone, e.name);
+        local g = groups[gk];
+        if (g == nil) then
+            g = { key = gk, name = e.name, zone = e.zone, zoneName = zone_name(e.zone),
+                  min = e.min, max = e.max, mixed = false, mobs = {} };
+            groups[gk] = g;
+            order[#order + 1] = g;
+        elseif (g.min ~= e.min) or (g.max ~= e.max) then
+            g.mixed = true;
+        end
+
+        local key = farm.Key(e.zone, e.index);
+        local rec = running[key];
+        local row;
+        if (rec ~= nil) then
+            row = farm_row(rec, now);
+            if ((not hide) or here(rec.zone)) then hud[#hud + 1] = row; end
+        else
+            row = { key = key, label = farm.Label(e.name, e.index), zone = e.zone, kills = 0 };
+        end
+        row.index = e.index;
+        g.mobs[#g.mobs + 1] = row;
+    end
+
+    for _, g in ipairs(order) do table.sort(g.mobs, by_urgency); end
+    table.sort(order, function (a, b)
+        if (a.zone ~= b.zone) then return a.zone < b.zone; end
+        return a.name < b.name;
+    end);
+    table.sort(hud, by_urgency);
+    return order, hud, #state.farmTimers;
+end
 
 local function build_view()
     local now = os.time();
@@ -1386,6 +1621,7 @@ local function build_view()
     table.sort(tallies, function (a, b) return a.label < b.label; end);
 
     local list = mob_list();
+    local farmGroups, farmRows, farmRunning = farm_view(now);
 
     local prompt = nil;
     if (state.prompt ~= nil) then
@@ -1406,6 +1642,9 @@ local function build_view()
         tallies  = tallies,
         elsewhere = elsewhere,
         mobs     = list,
+        farm     = farmGroups,
+        farmRows = farmRows,
+        farmRunning = farmRunning,
         cfg      = config,
         act      = actions,
         fmt      = timers.FormatClock,
@@ -1445,6 +1684,8 @@ local function update_settings(s)
         config = s;
     end
     fold_extra();
+    config.farm = farm.Clean(config.farm);
+    config.alerts.soundFarm    = valid_sound(config.alerts.soundFarm);
     config.alerts.soundOpen    = valid_sound(config.alerts.soundOpen);
     config.alerts.soundPop     = valid_sound(config.alerts.soundPop);
     config.alerts.soundSpotted = valid_sound(config.alerts.soundSpotted);
@@ -1455,6 +1696,7 @@ local function update_settings(s)
     state.charKey = nil;
     ensure_import();
     rebuild_watch();
+    rebuild_farm();
     cfglib.save();
 end
 
@@ -1486,13 +1728,19 @@ ashita.events.register('load', 'load_cb', function ()
             :append(chat.message('Your Ashita addons\\libs folder is out of date. Styling is off until you replace it.')));
     end
     if (fold_extra()) then queue_save(); end
+    local cleaned, changed = farm.Clean(config.farm);
+    config.farm = cleaned;
+    if (changed) then queue_save(); end
+    config.alerts.soundFarm = valid_sound(config.alerts.soundFarm);
     rebuild_watch();
+    rebuild_farm();
     state.loaded = true;
 end);
 
 ashita.events.register('unload', 'unload_cb', function ()
     plates.ReleaseAll(entity_manager());
     config.active = timers.Serialize(state.timers);
+    config.farmActive = timers.Serialize(state.farmTimers);
     cfglib.save();
 end);
 
