@@ -34,6 +34,21 @@ local BASE_FLAGS = bit.bor(
     ImGuiWindowFlags_AlwaysAutoResize
 );
 
+M.SCALE_MIN = 0.5;
+M.SCALE_MAX = 3.0;
+
+function M.ClampScale(v)
+    if (type(v) ~= 'number') or (v ~= v) then return 1.0; end
+    return math.max(M.SCALE_MIN, math.min(M.SCALE_MAX, v));
+end
+
+-- Scales only the window it is called in, so the config window keeps its own size.
+local function apply_scale(cfg)
+    if (imgui.SetWindowFontScale ~= nil) then
+        imgui.SetWindowFontScale(M.ClampScale(cfg.hud.scale));
+    end
+end
+
 local function state_tag(row)
     if (row.held) and (row.state ~= 'waiting') then return 'HOLD'; end
     if (row.state == 'up') then return 'UP'; end
@@ -66,6 +81,7 @@ function M.DrawPrompt(view)
     imgui.SetNextWindowPos({ x, y }, ImGuiCond_Always);
     imgui.SetNextWindowBgAlpha(0.75);
     if (imgui.Begin('###todlearn', nil, BASE_FLAGS)) then
+        apply_scale(cfg);
         imgui.Text(p.label);
         imgui.SameLine();
         imgui.TextDisabled(('came back at %s, we had %s'):format(view.fmt(p.seen), view.fmt(p.shipped)));
@@ -120,6 +136,7 @@ function M.Draw(view)
 
     -- nil rather than a table: there is no title bar, so there is no close control.
     if (imgui.Begin('###todhud', nil, flags)) then
+        apply_scale(cfg);
         local wx, wy = imgui.GetWindowPos();
         local _, wh = imgui.GetWindowSize();
         if (type(wx) == 'number') and (type(wy) == 'number') and (type(wh) == 'number') then

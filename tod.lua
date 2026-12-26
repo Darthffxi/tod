@@ -110,6 +110,7 @@ local function fresh_defaults()
             x       = 30,
             y       = 300,
             rows    = 8,
+            scale   = 1.0,
             showZone = false,
             onlyThisZone = true,
             farm    = true,
@@ -1691,6 +1692,7 @@ local function update_settings(s)
     config.alerts.soundSpotted = valid_sound(config.alerts.soundSpotted);
     config.alerts.soundCount   = valid_sound(config.alerts.soundCount);
     config.plates.color = plates.Clamp(config.plates.color);
+    config.hud.scale = hud.ClampScale(config.hud.scale);
     -- The library saves and re-reads around each zone line, so this is not only a
     -- character switch.
     state.charKey = nil;
@@ -1732,6 +1734,7 @@ ashita.events.register('load', 'load_cb', function ()
     config.farm = cleaned;
     if (changed) then queue_save(); end
     config.alerts.soundFarm = valid_sound(config.alerts.soundFarm);
+    config.hud.scale = hud.ClampScale(config.hud.scale);
     rebuild_watch();
     rebuild_farm();
     state.loaded = true;
