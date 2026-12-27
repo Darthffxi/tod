@@ -414,13 +414,14 @@ local function start_timer(spec, now, killed)
     return rec;
 end
 
--- Only this zone's slots are armed: every zone reuses the same indices.
+-- Only this zone's slots are armed: every zone reuses the same indices. A mob switched
+-- off stays on the list but is not armed, so someone else's kill starts nothing.
 local function rebuild_farm()
     state.farmIndex = {};
     state.farmKeys = {};
     if (state.zone == nil) then return; end
     for _, e in ipairs(config.farm) do
-        if (e.zone == state.zone) then
+        if (e.zone == state.zone) and (not e.off) then
             state.farmIndex[e.index] = e;
             state.farmKeys[farm.Key(e.zone, e.index)] = e;
         end
@@ -1374,7 +1375,7 @@ end
 -- For a kill the addon missed, out of range or before it was loaded.
 function actions.FarmStart(key)
     for _, e in ipairs(config.farm) do
-        if (farm.Key(e.zone, e.index) == key) then start_farm_timer(e, os.time(), false); return; end
+        if (farm.Key(e.zone, e.index) == key) and (not e.off) then start_farm_timer(e, os.time(), false); return; end
     end
 end
 
@@ -1384,6 +1385,29 @@ end
 
 function actions.FarmStopAll()
     state.farmTimers = {};
+    persist_farm();
+end
+
+-- Switching a mob off also drops its running timer: the kill it counts from was
+-- probably someone else's.
+local function set_farm_on(e, on)
+    e.off = (not on) or nil;
+    if (not on) then timers.Remove(state.farmTimers, farm.Key(e.zone, e.index)); end
+end
+
+function actions.FarmSetOn(key, on)
+    for _, e in ipairs(config.farm) do
+        if (farm.Key(e.zone, e.index) == key) then set_farm_on(e, on); end
+    end
+    rebuild_farm();
+    persist_farm();
+end
+
+function actions.FarmSetGroupOn(group, on)
+    for _, e in ipairs(config.farm) do
+        if (farm.GroupKey(e.zone, e.name) == group) then set_farm_on(e, on); end
+    end
+    rebuild_farm();
     persist_farm();
 end
 
@@ -1503,10 +1527,15 @@ local function farm_row(rec, now)
     };
 end
 
--- Soonest first, and a mob with no kill on it yet last.
+-- Soonest first, then a mob with no kill on it yet, then one switched off.
+local function farm_rank(row)
+    if (row.off) then return 11; end
+    if (row.state == nil) then return 10; end
+    return STATE_ORDER[row.state] or 9;
+end
+
 local function by_urgency(a, b)
-    local sa = (a.state ~= nil) and (STATE_ORDER[a.state] or 9) or 10;
-    local sb = (b.state ~= nil) and (STATE_ORDER[b.state] or 9) or 10;
+    local sa, sb = farm_rank(a), farm_rank(b);
     if (sa ~= sb) then return sa < sb; end
     local ra, rb = a.remaining or 0, b.remaining or 0;
     if (ra ~= rb) then return ra < rb; end
@@ -1526,7 +1555,7 @@ local function farm_view(now)
         local g = groups[gk];
         if (g == nil) then
             g = { key = gk, name = e.name, zone = e.zone, zoneName = zone_name(e.zone),
-                  min = e.min, max = e.max, mixed = false, mobs = {} };
+                  min = e.min, max = e.max, mixed = false, mobs = {}, on = 0 };
             groups[gk] = g;
             order[#order + 1] = g;
         elseif (g.min ~= e.min) or (g.max ~= e.max) then
@@ -1543,6 +1572,8 @@ local function farm_view(now)
             row = { key = key, label = farm.Label(e.name, e.index), zone = e.zone, kills = 0 };
         end
         row.index = e.index;
+        row.off = e.off == true;
+        if (not row.off) then g.on = g.on + 1; end
         g.mobs[#g.mobs + 1] = row;
     end
 

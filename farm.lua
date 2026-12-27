@@ -70,7 +70,8 @@ function M.Clean(raw)
                 seen[key] = true;
                 local min, max = timers.ClampWindow(e.min, e.max);
                 if (min <= 0) then min, max = M.DEFAULT_RESPAWN, math.max(max, M.DEFAULT_RESPAWN); end
-                out[#out + 1] = { zone = math.floor(e.zone), index = e.index, name = e.name, min = min, max = max };
+                out[#out + 1] = { zone = math.floor(e.zone), index = e.index, name = e.name, min = min, max = max,
+                                  off = (e.off == true) or nil };
             else
                 changed = true;
             end

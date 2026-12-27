@@ -96,6 +96,7 @@ local STATE_HELP = table.concat({
 local FARM_HELP = table.concat({
     'One row per mob ID, so mobs sharing a name each keep their own clock.',
     'A kill starts it. Start is for a kill you missed.',
+    'Untick a mob while someone else is killing it, so its kills start nothing.',
     '',
     'WAIT    counting down',
     'OPEN    inside its window',
@@ -103,6 +104,7 @@ local FARM_HELP = table.concat({
     'LATE    past its window',
     'UP      on screen',
     'IDLE    no kill yet',
+    'OFF     switched off, kills ignored',
 }, '\n');
 
 function M.Toggle()
@@ -588,6 +590,7 @@ function M.ReadMobId(buf)
 end
 
 local function farm_state(row)
+    if (row.off) then return 'OFF', theme.col.textFaint; end
     if (row.state == nil) then return 'IDLE', theme.StateColor('held'); end
     return state_label(row), theme.StateColor(row.state);
 end
@@ -628,6 +631,14 @@ end
 local function draw_farm_row(view, row)
     imgui.PushID(row.key);
     imgui.TableNextColumn();
+    local on = { not row.off };
+    if (imgui.Checkbox('##on', on)) then view.act.FarmSetOn(row.key, on[1]); end
+    if (imgui.IsItemHovered()) then
+        imgui.SetTooltip(row.off and 'Off: kills are ignored. Tick to farm it again.'
+            or 'Untick while someone else is killing it, so its kills start no timer.');
+    end
+
+    imgui.TableNextColumn();
     local label, color = farm_state(row);
     imgui.TextColored(color, label);
 
@@ -648,12 +659,14 @@ local function draw_farm_row(view, row)
     end
 
     imgui.TableNextColumn();
-    if (imgui.SmallButton('Start')) then view.act.FarmStart(row.key); end
-    if (row.state ~= nil) then
+    if (not row.off) then
+        if (imgui.SmallButton('Start')) then view.act.FarmStart(row.key); end
         imgui.SameLine();
-        if (imgui.SmallButton('Stop')) then view.act.FarmStop(row.key); end
     end
-    imgui.SameLine();
+    if (row.state ~= nil) then
+        if (imgui.SmallButton('Stop')) then view.act.FarmStop(row.key); end
+        imgui.SameLine();
+    end
     if (imgui.SmallButton('Remove')) then view.act.FarmRemove(row.key); end
     imgui.PopID();
 end
@@ -678,10 +691,14 @@ local function draw_farm(view)
             if (not M.S.farmZone[1]) or (g.zone == view.zone) then
                 shown = shown + 1;
                 imgui.PushID(g.key);
+                local all = { g.on == #g.mobs };
+                if (imgui.Checkbox('##groupon', all)) then view.act.FarmSetGroupOn(g.key, all[1]); end
+                if (imgui.IsItemHovered()) then imgui.SetTooltip('Switch every one with this name on or off.'); end
+                imgui.SameLine();
                 imgui.Text(g.name);
                 imgui.SameLine();
                 local where = M.S.farmZone[1] and '' or (g.zoneName .. ', ');
-                imgui.TextDisabled(('%s%d, respawn %s'):format(where, #g.mobs, farm_respawn(view, g)));
+                imgui.TextDisabled(('%s%d of %d on, respawn %s'):format(where, g.on, #g.mobs, farm_respawn(view, g)));
                 imgui.SameLine();
                 if (imgui.SmallButton('Edit')) then
                     if (M.S.farmEdit == g.key) then
@@ -693,7 +710,7 @@ local function draw_farm(view)
                 end
                 if (M.S.farmEdit == g.key) then editing = g; end
 
-                if (imgui.BeginTable('cbfarmrows', 4, ImGuiTableFlags_SizingStretchProp)) then
+                if (imgui.BeginTable('cbfarmrows', 5, ImGuiTableFlags_SizingStretchProp)) then
                     for _, row in ipairs(g.mobs) do draw_farm_row(view, row); end
                     imgui.EndTable();
                 end
