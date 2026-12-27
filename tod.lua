@@ -102,9 +102,9 @@ local function fresh_defaults()
         },
         plates = T{
             visible = true,
-            color   = 2,
+            vivid   = 'cyan',
             farm    = true,
-            farmColor = 8,
+            farmVivid = 'orange',
         },
         hud = T{
             visible = true,
@@ -696,20 +696,27 @@ local function paint_plates()
     local entity = entity_manager();
     if (not config.plates.visible) and (not config.plates.farm) then
         plates.ReleaseAll(entity);
+        plates.RestoreAll();
         return;
     end
 
     -- Farming first, so a slot that is also a placeholder takes the placeholder's color.
     local wanted = {};
     if (config.plates.farm) then
-        for index in pairs(state.farmIndex) do wanted[index] = config.plates.farmColor; end
+        local slot = plates.SlotFor('farm', config.plates.farmVivid);
+        for index in pairs(state.farmIndex) do wanted[index] = slot; end
+    else
+        plates.RestoreSlot('farm');
     end
     if (config.plates.visible) then
+        local slot = plates.SlotFor('placeholder', config.plates.vivid);
         local locked = locked_camps(os.time());
         for index, key in pairs(state.watchIndex) do
             local spec = state.armed[key];
-            if (spec == nil) or (not locked[spec.parent]) then wanted[index] = config.plates.color; end
+            if (spec == nil) or (not locked[spec.parent]) then wanted[index] = slot; end
         end
+    else
+        plates.RestoreSlot('placeholder');
     end
     plates.Apply(entity, wanted);
 end
@@ -1439,21 +1446,18 @@ function actions.SetFarmPlates(on)
     queue_save();
 end
 
-function actions.SetPlateColor(index)
-    config.plates.color = plates.Clamp(index);
+function actions.SetPlateColor(key)
+    config.plates.vivid = plates.ValidVivid(key, config.plates.vivid);
     queue_save();
 end
 
-function actions.SetFarmPlateColor(index)
-    config.plates.farmColor = plates.Clamp(index);
+function actions.SetFarmPlateColor(key)
+    config.plates.farmVivid = plates.ValidVivid(key, config.plates.farmVivid);
     queue_save();
 end
 
-function actions.PlatePalette(current)
-    return plates.Palette(current);
-end
-
-actions.PlateRGBA = plates.ToRGBA;
+actions.PlateColors = plates.VIVID;
+actions.PlateRGBA = plates.RGBA;
 
 function actions.PreviewSound(file)
     state.lastSound = 0;
@@ -1749,8 +1753,8 @@ local function update_settings(s)
     config.alerts.soundPop     = valid_sound(config.alerts.soundPop);
     config.alerts.soundSpotted = valid_sound(config.alerts.soundSpotted);
     config.alerts.soundCount   = valid_sound(config.alerts.soundCount);
-    config.plates.color = plates.Clamp(config.plates.color);
-    config.plates.farmColor = plates.Clamp(config.plates.farmColor);
+    config.plates.vivid = plates.ValidVivid(config.plates.vivid, 'cyan');
+    config.plates.farmVivid = plates.ValidVivid(config.plates.farmVivid, 'orange');
     config.hud.scale = hud.ClampScale(config.hud.scale);
     -- The library saves and re-reads around each zone line, so this is not only a
     -- character switch.
@@ -1801,6 +1805,7 @@ end);
 
 ashita.events.register('unload', 'unload_cb', function ()
     plates.ReleaseAll(entity_manager());
+    plates.RestoreAll();
     config.active = timers.Serialize(state.timers);
     config.farmActive = timers.Serialize(state.farmTimers);
     cfglib.save();

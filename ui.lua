@@ -854,24 +854,21 @@ local function group(label)
     imgui.Separator();
 end
 
-local SWATCH_ROW = 12;
-local SWATCH_SIZE = 18;
+local SWATCH_SIZE = 20;
 
--- The game only draws names in the colors of its own table, so these are its slots
--- rather than a free color wheel.
 local function plate_swatches(view, id, current, pick)
     local flags = bit.bor(ImGuiColorEditFlags_NoTooltip or 0, ImGuiColorEditFlags_NoAlpha or 0);
-    for n, slot in ipairs(view.act.PlatePalette(current)) do
-        if ((n - 1) % SWATCH_ROW ~= 0) then imgui.SameLine(); end
-        local on = (slot.index == current);
+    for n, c in ipairs(view.act.PlateColors) do
+        if (n > 1) then imgui.SameLine(); end
+        local on = (c.key == current);
         local outlined = on and theme.PushOutline();
-        if (imgui.ColorButton(('##%s%d'):format(id, slot.index), view.act.PlateRGBA(slot.argb), flags,
+        if (imgui.ColorButton(('##%s%s'):format(id, c.key), view.act.PlateRGBA(c.rgb), flags,
             { SWATCH_SIZE, SWATCH_SIZE })) then
-            pick(slot.index);
+            pick(c.key);
         end
         if (outlined) then theme.PopOutline(); end
         if (imgui.IsItemHovered()) then
-            imgui.SetTooltip(on and ('Color %d, in use'):format(slot.index) or ('Color %d'):format(slot.index));
+            imgui.SetTooltip(on and (c.name .. ', in use') or c.name);
         end
     end
 end
@@ -947,13 +944,13 @@ local function draw_display(view)
     if (imgui.Checkbox('Color placeholder nameplates', plate)) then view.act.SetPlates(plate[1]); end
     imgui.SameLine();
     theme.Mark('Placeholders take this color while nobody has claimed them.');
-    if (cfg.plates.visible) then plate_swatches(view, 'plate', cfg.plates.color, view.act.SetPlateColor); end
+    if (cfg.plates.visible) then plate_swatches(view, 'plate', cfg.plates.vivid, view.act.SetPlateColor); end
 
     local farmPlate = { cfg.plates.farm };
     if (imgui.Checkbox('Color farming mob nameplates', farmPlate)) then view.act.SetFarmPlates(farmPlate[1]); end
     imgui.SameLine();
     theme.Mark('Mobs on the Farming Mobs tab take this color while nobody has claimed them.\nOnly the IDs you added, so same-named mobs you are not farming keep their normal color.\nA mob that is also a placeholder takes the placeholder color.');
-    if (cfg.plates.farm) then plate_swatches(view, 'farmplate', cfg.plates.farmColor, view.act.SetFarmPlateColor); end
+    if (cfg.plates.farm) then plate_swatches(view, 'farmplate', cfg.plates.farmVivid, view.act.SetFarmPlateColor); end
 
     -- Later content does not exist on an era server, so it can be taken off the list.
     local names = { all = 'Everything', tvr = 'The Voracious Resurgence', rov = 'Rhapsodies of Vana\'diel',

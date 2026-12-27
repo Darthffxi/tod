@@ -36,18 +36,48 @@ M.MAX_COLOR = 22;
 local painted = {};
 
 --[[
-* A name color is an index into the client's table of 23 colors, not a color.
-* These are the table's stock values, used when it cannot be found in memory. An
-* addon such as namecolors can rewrite the table, so the live one is read when it can be.
+* A name color is an index into the client's table of 23 colors, not a color, and
+* every stock entry is muted. So each kind of plate borrows one table slot and the
+* chosen color is written into it, the way atom0s's namecolors addon edits the
+* table. The originals go back on unload.
+*
+* 14 and 15 repeat 13's dark red, special name colors ordinary play never shows.
+* stock is the nearest untouched slot, used when the table cannot be found.
 --]]
-M.PALETTE_SIZE = 23;
-
-local STOCK = {
-    0xC0808080, 0xC0618080, 0xC0616180, 0xC0416180, 0xC0618061, 0xC0808061,
-    0xC0804141, 0xC0804180, 0xC0806141, 0xC0414141, 0xC0808080, 0xC0808080,
-    0xC0617180, 0xC0592121, 0xC0592121, 0xC0592121, 0xC0806169, 0xC0494980,
-    0xC0802141, 0xC0214180, 0xC0616121, 0xC0013D5A, 0xC02E4D20,
+M.VIVID = {
+    { key = 'red',     name = 'Red',     rgb = 0xFF2020, stock = 6 },
+    { key = 'orange',  name = 'Orange',  rgb = 0xFF8C00, stock = 8 },
+    { key = 'yellow',  name = 'Yellow',  rgb = 0xFFFF00, stock = 5 },
+    { key = 'lime',    name = 'Lime',    rgb = 0x40FF40, stock = 4 },
+    { key = 'cyan',    name = 'Cyan',    rgb = 0x00FFFF, stock = 1 },
+    { key = 'blue',    name = 'Blue',    rgb = 0x3080FF, stock = 19 },
+    { key = 'magenta', name = 'Magenta', rgb = 0xFF30FF, stock = 7 },
+    { key = 'white',   name = 'White',   rgb = 0xFFFFFF, stock = 0 },
 };
+
+M.SLOTS = { placeholder = 14, farm = 15 };
+
+local byKey = {};
+for _, v in ipairs(M.VIVID) do byKey[v.key] = v; end
+
+function M.ValidVivid(key, fallback)
+    if (byKey[key] ~= nil) then return key; end
+    return fallback;
+end
+
+function M.RGBA(rgb)
+    return { bit.band(bit.rshift(rgb, 16), 0xFF) / 255, bit.band(bit.rshift(rgb, 8), 0xFF) / 255,
+             bit.band(rgb, 0xFF) / 255, 1.0 };
+end
+
+-- The client counts 0x80 as full brightness, so each channel is halved on the way in.
+-- The alpha byte matches the stock entries.
+function M.ToTable(rgb)
+    local function half(shift)
+        return math.floor((bit.band(bit.rshift(rgb, shift), 0xFF) * 128 / 255) + 0.5);
+    end
+    return 0xC0000000 + (half(16) * 0x10000) + (half(8) * 0x100) + half(0);
+end
 
 -- The signature is the one atom0s's namecolors addon uses for the same table.
 local tablePtr = nil;
@@ -63,32 +93,35 @@ local function table_addr()
     return addr;
 end
 
--- The client counts 0x80 as full brightness, so each channel is doubled for display.
-function M.ToRGBA(argb)
-    local function channel(shift)
-        return math.min(1.0, (bit.band(bit.rshift(argb, shift), 0xFF) * 2) / 255);
-    end
-    return { channel(16), channel(8), channel(0), 1.0 };
+local original = {};
+
+-- The slot index to paint with for this kind of plate, after making sure the slot
+-- holds the chosen color. Without the table, the nearest stock slot stands in.
+function M.SlotFor(kind, key)
+    local v = byKey[key] or M.VIVID[1];
+    local slot = M.SLOTS[kind];
+    local addr = table_addr();
+    if (slot == nil) or (addr == 0) then return v.stock; end
+
+    local at = addr + (slot * 4);
+    local okRead, have = pcall(ashita.memory.read_uint32, at);
+    if (not okRead) or (type(have) ~= 'number') then return v.stock; end
+    if (original[slot] == nil) then original[slot] = have; end
+    local want = M.ToTable(v.rgb);
+    if (have ~= want) then pcall(ashita.memory.write_uint32, at, want); end
+    return slot;
 end
 
--- Every slot as { index, argb }, skipping a slot that repeats an earlier color unless
--- it is the one in use, so the picker never offers the same swatch twice.
-function M.Palette(current)
+function M.RestoreSlot(kind)
+    local slot = M.SLOTS[kind];
+    if (slot == nil) or (original[slot] == nil) then return; end
     local addr = table_addr();
-    local out, seen = {}, {};
-    for i = 0, M.PALETTE_SIZE - 1 do
-        local argb = STOCK[i + 1];
-        if (addr ~= 0) then
-            local okRead, live = pcall(ashita.memory.read_uint32, addr + (i * 4));
-            if (okRead) and (type(live) == 'number') then argb = live; end
-        end
-        local rgb = bit.band(argb, 0xFFFFFF);
-        if (seen[rgb] == nil) or (i == current) then
-            seen[rgb] = true;
-            out[#out + 1] = { index = i, argb = argb };
-        end
-    end
-    return out;
+    if (addr ~= 0) then pcall(ashita.memory.write_uint32, addr + (slot * 4), original[slot]); end
+    original[slot] = nil;
+end
+
+function M.RestoreAll()
+    for kind in pairs(M.SLOTS) do M.RestoreSlot(kind); end
 end
 
 function M.Clamp(color)
