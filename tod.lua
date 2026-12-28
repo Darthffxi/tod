@@ -200,6 +200,12 @@ local function zone_name(zone)
     return 'Zone ' .. tostring(zone);
 end
 
+-- A camp with no zone of its own is read against the one you stand in.
+local function short_id(zone, index)
+    if (zone == nil) or (zone == mobs.NO_ZONE) then zone = state.zone; end
+    return track.ShortId(zone, index);
+end
+
 local function here(zone)
     return (zone == nil) or (zone == mobs.NO_ZONE) or (zone == state.zone);
 end
@@ -334,7 +340,7 @@ local function rebuild_watch()
                     local key = mobs.PlaceholderKey(rec, index);
                     local pmin, pmax = timers.ClampWindow(secs, secs);
                     state.armed[key] = {
-                        key = key, label = mobs.PlaceholderLabel(rec, index), zone = rec.zone,
+                        key = key, label = ('%s %s'):format(rec.name, short_id(rec.zone, index)), zone = rec.zone,
                         min = pmin, max = pmax, parent = rec.key, index = index,
                         kind = timers.PLACEHOLDER,
                     };
@@ -437,12 +443,12 @@ local function start_farm_timer(entry, now, killed)
     local key = farm.Key(entry.zone, entry.index);
     local rec = timers.Find(state.farmTimers, key);
     if (rec == nil) then
-        rec = timers.New({ key = key, label = farm.Label(entry.name, entry.index), zone = entry.zone,
+        rec = timers.New({ key = key, label = farm.Label(entry), zone = entry.zone,
                            min = entry.min, max = entry.max }, now);
         if (killed) then rec.kills = 1; end
         state.farmTimers[#state.farmTimers + 1] = rec;
     else
-        rec.label = farm.Label(entry.name, entry.index);
+        rec.label = farm.Label(entry);
         rec.min, rec.max = timers.ClampWindow(entry.min, entry.max);
         if (killed) then timers.Kill(rec, now); else timers.Reset(rec, now); end
     end
@@ -477,6 +483,10 @@ local function ensure_import()
     state.farmTimers = farmed;
     for _, rec in ipairs(state.farmTimers) do
         rec.alerted = (timers.State(rec, now) ~= timers.WAITING) or nil;
+    end
+    for _, e in ipairs(config.farm) do
+        local rec = timers.Find(state.farmTimers, farm.Key(e.zone, e.index));
+        if (rec ~= nil) then rec.label = farm.Label(e); end
     end
     if (farmDropped > 0) then
         persist_farm();
@@ -872,8 +882,8 @@ local function announce_spawn(rec, now)
         local note = config.camp[parent] or {};
         local who = rec.label;
         if (rec.index ~= nil) then
-            who = (note.ph ~= nil) and ('%s %03X'):format(note.ph, rec.index)
-                or ('%03X'):format(rec.index);
+            local id = short_id(rec.zone, rec.index);
+            who = (note.ph ~= nil) and ('%s %s'):format(note.ph, id) or id;
         end
         local camp = record_for(parent);
         if (camp == nil) or (locked_camps(now)[parent] == true) then
@@ -892,7 +902,15 @@ local function announce_spawn(rec, now)
     elseif (not timers.IsFixed(rec)) then
         what = 'window is open';
     end
-    say(('%s%s%s %s'):format(TINT.name, rec.label, TINT.note, what));
+    local label = rec.label;
+    if (rec.key:find('^farm:')) then
+        for _, e in ipairs(config.farm) do
+            if (e.note ~= nil) and (farm.Key(e.zone, e.index) == rec.key) then
+                label = ('%s (%s)'):format(label, e.note);
+            end
+        end
+    end
+    say(('%s%s%s %s'):format(TINT.name, label, TINT.note, what));
 end
 
 local function check_list(list, now, onKey, soundKey)
@@ -1323,8 +1341,31 @@ function actions.RemoveCustom(key)
     return false;
 end
 
+actions.ShortId = short_id;
+
+-- Turns a typed id into a slot in this zone. When three digits fit two slots, the
+-- one loaded nearby, or the one with the given name, settles it.
+function actions.ResolveId(text, name)
+    local found = track.ParseId(text, state.zone);
+    if (#found == 0) then return nil, 'type a three digit ID or target a mob'; end
+    if (#found == 1) then return found[1]; end
+
+    local entity = entity_manager();
+    local loaded, named = {}, {};
+    for _, index in ipairs(found) do
+        local seen = track.EntityName(entity, index);
+        if (seen ~= nil) and track.IsMob(entity, index) then
+            loaded[#loaded + 1] = index;
+            if (farm.SameName(seen, name)) then named[#named + 1] = index; end
+        end
+    end
+    if (#named == 1) then return named[1]; end
+    if (#loaded == 1) then return loaded[1]; end
+    return nil, 'two mobs here share that ID, so target the one you mean';
+end
+
 -- A slot is only meaningful in the zone it was read in, so adding always happens here.
-function actions.FarmAdd(index, name, min, max)
+function actions.FarmAdd(index, name, min, max, note)
     if (state.zone == nil) then return false, 'still zoning'; end
     if (not track.ValidIndex(index)) or (index == 0) then return false, 'type an ID or target a mob'; end
     local entity = entity_manager();
@@ -1338,7 +1379,8 @@ function actions.FarmAdd(index, name, min, max)
     local lo, hi = timers.ClampWindow(min, max);
     if (lo <= 0) then return false, 'give it a respawn time'; end
 
-    config.farm[#config.farm + 1] = { zone = state.zone, index = index, name = name, min = lo, max = hi };
+    config.farm[#config.farm + 1] = { zone = state.zone, index = index, name = name, min = lo, max = hi,
+                                      note = farm.CleanNote(note) };
     rebuild_farm();
     queue_save();
     return true, name;
@@ -1356,6 +1398,19 @@ function actions.FarmAddNamed(name, min, max)
     if (added == 0) then return 0, why; end
     return added, nil;
 end
+
+function actions.FarmSetNote(key, note)
+    for _, e in ipairs(config.farm) do
+        if (farm.Key(e.zone, e.index) == key) then
+            e.note = farm.CleanNote(note);
+            queue_save();
+            return true;
+        end
+    end
+    return false;
+end
+
+actions.FarmNoteMax = farm.NOTE_MAX;
 
 function actions.FarmRemove(key)
     for i = #config.farm, 1, -1 do
@@ -1571,11 +1626,14 @@ local function farm_view(now)
         local row;
         if (rec ~= nil) then
             row = farm_row(rec, now);
+            row.label = farm.Label(e);
             if ((not hide) or here(rec.zone)) then hud[#hud + 1] = row; end
         else
-            row = { key = key, label = farm.Label(e.name, e.index), zone = e.zone, kills = 0 };
+            row = { key = key, label = farm.Label(e), zone = e.zone, kills = 0 };
         end
         row.index = e.index;
+        row.id = track.ShortId(e.zone, e.index);
+        row.note = e.note;
         row.off = e.off == true;
         if (not row.off) then g.on = g.on + 1; end
         g.mobs[#g.mobs + 1] = row;
@@ -1634,7 +1692,7 @@ local function build_view()
             local bits = {};
             if (note.ph ~= nil) then
                 local who = note.ph;
-                if (phId ~= nil) then who = ('%s %03X'):format(who, phId); end
+                if (phId ~= nil) then who = ('%s %s'):format(who, short_id(g.zone, phId)); end
                 bits[#bits + 1] = (tries > 0) and ('%s x%d'):format(who, tries) or who;
             end
             if (nextPh ~= nil) then bits[#bits + 1] = 'next ' .. timers.FormatClock(nextPh); end
@@ -1690,7 +1748,7 @@ local function build_view()
     if (state.prompt ~= nil) then
         local note = config.camp[state.prompt.key];
         prompt = {
-            label   = ('%s %03X'):format((note ~= nil) and note.ph or 'Placeholder', state.prompt.index),
+            label   = ('%s %s'):format((note ~= nil) and note.ph or 'Placeholder', short_id(state.zone, state.prompt.index)),
             shipped = state.prompt.shipped,
             seen    = state.prompt.seen,
         };

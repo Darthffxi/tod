@@ -59,6 +59,47 @@ function M.ValidIndex(index)
         and index >= 0 and index <= M.MAX_INDEX and index % 1 == 0;
 end
 
+-- The server's id for a zone entity is the zone above the slot. Slots from 0x700 up
+-- are spawned on demand and sit 0x100 higher in that id.
+local SERVER_ID_BASE = 0x1000000;
+local DYNAMIC_START = 0x700;
+
+function M.ServerId(zone, index)
+    local slot = (index >= DYNAMIC_START) and (index + 0x100) or index;
+    return SERVER_ID_BASE + ((zone or 0) * 0x1000) + slot;
+end
+
+-- The last three digits of the server id, the way other addons show a mob's id.
+function M.ShortId(zone, index)
+    return ('%03d'):format(M.ServerId(zone, index) % 1000);
+end
+
+-- Reads a typed id back into slots of this zone. Three digits can name two slots,
+-- since a zone holds more than a thousand, so every match comes back.
+function M.ParseId(text, zone)
+    if (type(text) ~= 'string') or (not M.IsNumber(zone)) then return {}; end
+    local typed = text:gsub('%s', '');
+    if (typed == '') or (typed:find('%D') ~= nil) then return {}; end
+    local n = tonumber(typed);
+
+    if (n >= SERVER_ID_BASE) then
+        if (math.floor((n - SERVER_ID_BASE) / 0x1000) ~= zone) then return {}; end
+        local slot = n % 0x1000;
+        local index = (slot >= 0x800) and (slot - 0x100) or slot;
+        if (slot >= DYNAMIC_START) and (slot < 0x800) then return {}; end
+        if (index > 0) and M.ValidIndex(index) then return { index }; end
+        return {};
+    end
+
+    if (#typed > 3) then return {}; end
+    local out = {};
+    local first = (n - (M.ServerId(zone, 0) % 1000)) % 1000;
+    for index = first, 1023, 1000 do
+        if (index > 0) then out[#out + 1] = index; end
+    end
+    return out;
+end
+
 -- e.data is a fixed 512 byte buffer and e.size is how much of it this packet used, so
 -- a short packet would read against the previous packet's leftovers.
 function M.ReadDeath(e, unpack)

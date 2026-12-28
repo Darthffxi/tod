@@ -67,10 +67,13 @@ M.S = {
     farmEditH = 0,
     farmFootH = 200,
     farmNote  = nil,
+    farmTag   = { '' },
+    tagKey    = nil,
+    tagText   = { '' },
 };
 
 local NAME_MAX = 64;
-local ID_MAX = 8;
+local ID_MAX = 12;
 local SEARCH_MAX = 48;
 local NUM_WIDTH = 46;
 local MAX_HOURS = 168;
@@ -292,10 +295,10 @@ end
 
 -- Typing an ID is how a removed placeholder comes back, or one that is not in front
 -- of you. Targeting is the shortcut, never the only route.
-function M.ReadId(buf)
-    local typed = (buf[1] or ''):gsub('%s', ''):gsub('^0[xX]', '');
-    if (typed == '') or (typed:find('%X') ~= nil) then return nil; end
-    return tonumber(typed, 16);
+local function with_id(view, buf, add)
+    local index, why = view.act.ResolveId(buf[1]);
+    if (index == nil) then return false, why; end
+    return add(index);
 end
 
 local function id_input(id, buf)
@@ -307,7 +310,7 @@ local function id_input(id, buf)
 end
 
 local function index_label(view, mob, index)
-    imgui.Text(('%03X'):format(index));
+    imgui.Text(view.act.ShortId(mob.zone, index));
     local name = (mob.zone == view.zone) and view.act.NameAt(index) or nil;
     if (name ~= nil) then
         imgui.SameLine();
@@ -362,7 +365,7 @@ local function draw_editor(view, mob)
     id_input('newph', M.S.editPhId);
     imgui.SameLine();
     if (imgui.SmallButton('Add')) then
-        local done, why = view.act.AddPlaceholder(mob.key, M.ReadId(M.S.editPhId), read_hms(M.S.editPhNew));
+        local done, why = with_id(view, M.S.editPhId, function (i) return view.act.AddPlaceholder(mob.key, i, read_hms(M.S.editPhNew)); end);
         M.S.editNote = (not done) and why or nil;
         if (done) then M.S.editPhId[1] = ''; end
     end
@@ -393,7 +396,7 @@ local function draw_editor(view, mob)
         id_input('cnt', M.S.editCntId);
         imgui.SameLine();
         if (imgui.SmallButton('Count')) then
-            local done, why = view.act.AddCounted(mob.key, M.ReadId(M.S.editCntId));
+            local done, why = with_id(view, M.S.editCntId, function (i) return view.act.AddCounted(mob.key, i); end);
             M.S.editNote = (not done) and why or nil;
             if (done) then M.S.editCntId[1] = ''; end
         end
@@ -567,7 +570,7 @@ local function draw_mobs(view)
     id_input('newphc', M.S.newPhId);
     imgui.SameLine();
     if (imgui.SmallButton('Add')) then
-        local done, why = view.act.AddPlaceholder(M.S.phCamp, M.ReadId(M.S.newPhId), read_hms(M.S.newFrom));
+        local done, why = with_id(view, M.S.newPhId, function (i) return view.act.AddPlaceholder(M.S.phCamp, i, read_hms(M.S.newFrom)); end);
         M.S.addNote = done and 'Placeholder added.' or why;
         if (done) then M.S.newPhId[1] = ''; end
     end
@@ -581,13 +584,6 @@ local function draw_mobs(view)
     if (M.S.addNote ~= nil) then theme.Hint(M.S.addNote); end
 end
 
--- The full mob ID carries the zone above the low three hex digits, and only those
--- three are the slot.
-function M.ReadMobId(buf)
-    local id = M.ReadId(buf);
-    if (id ~= nil) and (id > 0xFFF) then id = bit.band(id, 0xFFF); end
-    return id;
-end
 
 local function farm_state(row)
     if (row.off) then return 'OFF', theme.col.textFaint; end
@@ -628,6 +624,27 @@ local function draw_farm_editor(view, g)
     if (imgui.SmallButton('Close')) then M.S.farmEdit = nil; end
 end
 
+local function draw_farm_tag(view, row)
+    imgui.PushItemWidth(260);
+    imgui.InputTextWithHint('', 'note', M.S.tagText, view.act.FarmNoteMax + 1);
+    imgui.PopItemWidth();
+    imgui.SameLine();
+    theme.Mark('Shown beside this mob here and on its timer.\nLeave it empty to clear it.');
+
+    button_gap();
+    if (imgui.SmallButton('Save note')) then
+        view.act.FarmSetNote(row.key, M.S.tagText[1]);
+        M.S.tagKey = nil;
+    end
+    imgui.SameLine();
+    if (imgui.SmallButton('Clear note')) then
+        view.act.FarmSetNote(row.key, '');
+        M.S.tagKey = nil;
+    end
+    imgui.SameLine();
+    if (imgui.SmallButton('Close')) then M.S.tagKey = nil; end
+end
+
 local function draw_farm_row(view, row)
     imgui.PushID(row.key);
     imgui.TableNextColumn();
@@ -643,10 +660,18 @@ local function draw_farm_row(view, row)
     imgui.TextColored(color, label);
 
     imgui.TableNextColumn();
-    imgui.Text(('%03X'):format(row.index));
+    imgui.Text(row.id);
     if (row.kills > 0) then
         imgui.SameLine();
         imgui.TextDisabled(('x%d'):format(row.kills));
+    end
+    if (row.note ~= nil) then
+        imgui.SameLine();
+        theme.Note(row.note);
+        if (imgui.IsItemHovered()) and (imgui.BeginTooltip()) then
+            imgui.TextUnformatted(row.note);
+            imgui.EndTooltip();
+        end
     end
 
     imgui.TableNextColumn();
@@ -667,6 +692,16 @@ local function draw_farm_row(view, row)
         if (imgui.SmallButton('Stop')) then view.act.FarmStop(row.key); end
         imgui.SameLine();
     end
+    if (imgui.SmallButton('Note')) then
+        if (M.S.tagKey == row.key) then
+            M.S.tagKey = nil;
+        else
+            M.S.tagKey = row.key;
+            M.S.tagText[1] = row.note or '';
+            M.S.farmEdit = nil;
+        end
+    end
+    imgui.SameLine();
     if (imgui.SmallButton('Remove')) then view.act.FarmRemove(row.key); end
     imgui.PopID();
 end
@@ -680,7 +715,7 @@ local function draw_farm(view)
 
     -- Same layout as the Mobs tab: the list takes what the editor and the add
     -- controls under it measured last frame.
-    local editing = nil;
+    local editing, tagging = nil, nil;
     local _, roomY = imgui.GetContentRegionAvail();
     local listY = roomY - M.S.farmFootH - M.S.farmEditH;
     if (listY < MOBS_MIN) then listY = MOBS_MIN; end
@@ -706,12 +741,21 @@ local function draw_farm(view)
                     else
                         M.S.farmEdit = g.key;
                         M.S.farmEditLoaded = nil;
+                        M.S.tagKey = nil;
                     end
                 end
                 if (M.S.farmEdit == g.key) then editing = g; end
 
-                if (imgui.BeginTable('cbfarmrows', 5, ImGuiTableFlags_SizingStretchProp)) then
-                    for _, row in ipairs(g.mobs) do draw_farm_row(view, row); end
+                if (imgui.BeginTable('cbfarmrows', 5, ImGuiTableFlags_SizingFixedFit or ImGuiTableFlags_SizingStretchProp)) then
+                    imgui.TableSetupColumn('##on', ImGuiTableColumnFlags_WidthFixed or 0);
+                    imgui.TableSetupColumn('##state', ImGuiTableColumnFlags_WidthFixed or 0);
+                    imgui.TableSetupColumn('##id', ImGuiTableColumnFlags_WidthStretch or 0);
+                    imgui.TableSetupColumn('##clock', ImGuiTableColumnFlags_WidthFixed or 0);
+                    imgui.TableSetupColumn('##act', ImGuiTableColumnFlags_WidthFixed or 0);
+                    for _, row in ipairs(g.mobs) do
+                        draw_farm_row(view, row);
+                        if (M.S.tagKey == row.key) then tagging = row; end
+                    end
                     imgui.EndTable();
                 end
                 imgui.PopID();
@@ -725,7 +769,7 @@ local function draw_farm(view)
     end
     imgui.EndChild();
 
-    if (editing ~= nil) then
+    if (editing ~= nil) and (M.S.farmEdit == editing.key) then
         local top = imgui.GetCursorPosY();
         imgui.Separator();
         imgui.PushID('fe' .. editing.key);
@@ -733,9 +777,18 @@ local function draw_farm(view)
         draw_farm_editor(view, editing);
         imgui.PopID();
         M.S.farmEditH = imgui.GetCursorPosY() - top;
+    elseif (tagging ~= nil) and (M.S.tagKey == tagging.key) then
+        local top = imgui.GetCursorPosY();
+        imgui.Separator();
+        imgui.PushID('ft' .. tagging.key);
+        imgui.Text(tagging.label);
+        draw_farm_tag(view, tagging);
+        imgui.PopID();
+        M.S.farmEditH = imgui.GetCursorPosY() - top;
     else
         M.S.farmEditH = 0;
-        if (M.S.farmEdit ~= nil) then M.S.farmEdit = nil; end
+        M.S.farmEdit = nil;
+        M.S.tagKey = nil;
     end
 
     local foot = imgui.GetCursorPosY();
@@ -747,7 +800,7 @@ local function draw_farm(view)
     imgui.Separator();
     imgui.Text('Add mobs to farm');
     imgui.SameLine();
-    theme.Mark('Each ID is one spawn with its own timer, and mobs with the same name share a group.\nThe ID is the hex number shown on each row. A full mob ID works too.\nAdding works in the zone you are standing in.');
+    theme.Mark('Each ID is one spawn with its own timer, and mobs with the same name share a group.\nThe ID is the three digit number shown on each row. A full mob ID works too.\nAdding works in the zone you are standing in.');
 
     hms_input('fmin', 'Earliest', M.S.farmFrom);
     hms_input('fmax', 'Latest', M.S.farmTo);
@@ -763,20 +816,30 @@ local function draw_farm(view)
         if (name ~= nil) then M.S.farmName[1] = name; M.S.farmNote = nil; end
     end
 
+    imgui.PushID('cbfarmtag');
+    imgui.PushItemWidth(200);
+    imgui.InputTextWithHint('', 'note (optional)', M.S.farmTag, view.act.FarmNoteMax + 1);
+    imgui.PopItemWidth();
+    imgui.PopID();
+    imgui.SameLine();
+    theme.Mark('Goes on the one mob you add by ID or by target.');
+
     local from, to = read_hms(M.S.farmFrom), read_hms(M.S.farmTo);
     id_input('farm', M.S.farmId);
     imgui.SameLine();
     if (imgui.SmallButton('Add##farmid')) then
-        local done, why = view.act.FarmAdd(M.ReadMobId(M.S.farmId), M.S.farmName[1], from, to);
+        local index, why = view.act.ResolveId(M.S.farmId[1], M.S.farmName[1]);
+        local done = false;
+        if (index ~= nil) then done, why = view.act.FarmAdd(index, M.S.farmName[1], from, to, M.S.farmTag[1]); end
         M.S.farmNote = done and ('Added %s.'):format(why) or why;
-        if (done) then M.S.farmId[1] = ''; end
+        if (done) then M.S.farmId[1] = ''; M.S.farmTag[1] = ''; end
     end
     imgui.SameLine();
     if (imgui.SmallButton('Add my target##farm')) then
         local name, index = view.act.TargetName();
-        local done, why = view.act.FarmAdd(index, name, from, to);
-        M.S.farmNote = done and ('Added %s %03X.'):format(why, index) or why;
-        if (done) then M.S.farmName[1] = why; end
+        local done, why = view.act.FarmAdd(index, name, from, to, M.S.farmTag[1]);
+        M.S.farmNote = done and ('Added %s %s.'):format(why, view.act.ShortId(view.zone, index)) or why;
+        if (done) then M.S.farmName[1] = why; M.S.farmTag[1] = ''; end
     end
     imgui.SameLine();
     if (imgui.SmallButton('Add all with this name')) then

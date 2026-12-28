@@ -171,7 +171,10 @@ function M.Draw(view)
             end
             imgui.SameLine();
             imgui.Text(row.label);
-            if (row.detail ~= nil) then
+            if (row.note ~= nil) then
+                imgui.SameLine();
+                theme.Note(row.note);
+            elseif (row.detail ~= nil) then
                 imgui.SameLine();
                 imgui.TextDisabled(row.detail);
             end
