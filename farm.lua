@@ -37,8 +37,18 @@ function M.Key(zone, index)
     return ('farm:%d#%03X'):format(zone, index);
 end
 
-function M.Label(name, index)
-    return ('%s %03X'):format(name, index);
+function M.Label(e)
+    return ('%s %s'):format(e.name, track.ShortId(e.zone, e.index));
+end
+
+M.NOTE_MAX = 48;
+
+function M.CleanNote(note)
+    if (type(note) ~= 'string') then return nil; end
+    note = note:gsub('%c', ' '):gsub('^%s+', ''):gsub('%s+$', '');
+    if (#note > M.NOTE_MAX) then note = note:sub(1, M.NOTE_MAX); end
+    if (note == '') then return nil; end
+    return note;
 end
 
 function M.GroupKey(zone, name)
@@ -71,7 +81,7 @@ function M.Clean(raw)
                 local min, max = timers.ClampWindow(e.min, e.max);
                 if (min <= 0) then min, max = M.DEFAULT_RESPAWN, math.max(max, M.DEFAULT_RESPAWN); end
                 out[#out + 1] = { zone = math.floor(e.zone), index = e.index, name = e.name, min = min, max = max,
-                                  off = (e.off == true) or nil };
+                                  off = (e.off == true) or nil, note = M.CleanNote(e.note) };
             else
                 changed = true;
             end

@@ -2860,8 +2860,4 @@ function M.PlaceholderKey(rec, entityIndex)
     return string.format('%s#%03X', rec.key, entityIndex);
 end
 
-function M.PlaceholderLabel(rec, entityIndex)
-    return string.format('%s %03X', rec.name, entityIndex);
-end
-
 return M;

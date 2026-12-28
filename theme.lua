@@ -142,6 +142,13 @@ function M.PopOutline()
     imgui.PopStyleVar(1);
 end
 
+-- Typed by the player, so it is drawn as written rather than as a format string.
+function M.Note(text)
+    imgui.PushStyleColor(ImGuiCol_Text, M.col.textDim);
+    imgui.TextUnformatted(text);
+    imgui.PopStyleColor(1);
+end
+
 M.HINT_MARK = '(?)';
 
 function M.Mark(text)
